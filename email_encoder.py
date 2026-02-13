@@ -11,13 +11,15 @@ logger = logging.getLogger(__name__)
 
 
 class EmailEncoder:
-    def __init__(self, model_name: str = "t5-small"):
+    def __init__(self, model_name: str = "t5-small", cache_path: str = "cache.pt"):
         self.model_name = model_name
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.tokenizer = None
         self.model = None
         self.embedding_dim = 512
         self.storage = {}
+        self.labels = {}
+        self.cache_path = cache_path
         self.load_encoder()
 
     def load_encoder(self):
@@ -102,5 +104,28 @@ class EmailEncoder:
         top_scores, top_indices = scores.topk(k)
 
         return [(paths[i], top_scores[j].item()) for j, i in enumerate(top_indices.tolist())]
+
+    def load_cache(self) -> bool:
+        cache = Path(self.cache_path)
+        if not cache.exists():
+            return False
+        data = torch.load(self.cache_path, weights_only=False)
+        self.storage = {k: v.to(self.device) for k, v in data["storage"].items()}
+        self.labels = data["labels"]
+        logger.info(f"Cache loaded: {len(self.storage)} embeddings, {len(self.labels)} labels")
+        return True
+
+    def save_cache(self):
+        storage_cpu = {k: v.cpu() for k, v in self.storage.items()}
+        torch.save({"storage": storage_cpu, "labels": self.labels}, self.cache_path)
+        logger.info(f"Cache saved to {self.cache_path}: {len(self.storage)} embeddings, {len(self.labels)} labels")
+
+    def classify(self, eml_path: str, top_k: int = 5, threshold: int = 3) -> str:
+        self.encode(eml_path)
+        results = self.findSimilar(eml_path, top_k)
+        phishing_count = sum(1 for path, _ in results if self.labels.get(path) == "phishing")
+        label = "phishing" if phishing_count >= threshold else "benign"
+        self.labels[eml_path] = label
+        return label
 
 
